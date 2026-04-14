@@ -1,0 +1,83 @@
+# Dependency directories
+node_modules/
+jspm_packages/
+
+# Build and Distribution folders
+dist/
+build/
+out/
+.next/
+.serverless/
+.awspackager/
+
+# Environment variables / Secrets
+.env
+.env.*
+!.env.example
+.env*.local
+.env.test
+.env.test.local
+.env.production
+.env.production.local
+.env.development
+.env.development.local
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+*.log
+logs/
+
+# IDE / Editor folders and files
+.idea/
+.vscode/
+*.swp
+*.swo
+*.swn
+.sublime-project
+.sublime-workspace
+.project
+.classpath
+.settings/
+
+# OS specific files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# TypeScript
+tsconfig.tsbuildinfo
+*.tsbuildinfo
+
+# Prisma
+# Note: Keep prisma/schema.prisma in version control
+/prisma/migrations/
+/prisma/*.db
+/prisma/*.db-journal
+
+# Testing and Coverage
+coverage/
+.nyc_output/
+.jest/
+test-results/
+junit.xml
+
+# Temporary files
+tmp/
+temp/
+.temp/
+
+# Debug and Screenshot files
+debug-screenshot-*.png
+*.screenshot.png
+
+# Miscellaneous
+.trigger/
+.cursor/

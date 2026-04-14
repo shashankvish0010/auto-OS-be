@@ -1,0 +1,297 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model Tenant {
+  id           String              @id @default(uuid())
+  name         String
+  apiKeyHash   String              @unique
+  status       String              @default("ACTIVE") // ACTIVE, SUSPENDED
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  browserContextId String?         // Canonical Browserbase Context ID for persistence
+
+  vaultCredentials  VaultCredential[]
+  workflows         Workflow[]
+  workflowRuns      WorkflowRun[]
+  toolRegistries    ToolRegistry[]
+  auditLogs         AuditLog[]
+
+  @@map("tenants")
+}
+
+model VaultCredential {
+  id               String   @id @default(uuid())
+  tenantId         String
+  serviceName      String   // e.g., "LINKEDIN", "BANANA"
+  encryptedPayload String   // Base64 encrypted JSON
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  tenant           Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, serviceName])
+  @@map("vault_credentials")
+}
+
+// --- OS CORE MODELS ---
+
+model Workflow {
+  id          String   @id @default(uuid())
+  tenantId    String
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant       Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  versions     WorkflowVersion[]
+
+  @@unique([tenantId, name])
+  @@map("workflows")
+}
+
+model WorkflowVersion {
+  id          String   @id @default(uuid())
+  workflowId  String
+  version     Int      @default(1)
+  status      String   @default("DRAFT") // DRAFT, VERIFIED, ACTIVE, ARCHIVED
+  createdAt   DateTime @default(now())
+
+  workflow    Workflow        @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  steps       WorkflowStep[]
+  agents      Agent[]         // Agents bound to this workflow version
+  runs        WorkflowRun[]
+
+  @@unique([workflowId, version])
+  @@map("workflow_versions")
+}
+
+model WorkflowStep {
+  id                String   @id @default(uuid())
+  workflowVersionId String
+  agentId           String
+  stepOrder         Int
+  conditionJson     Json?    // Edges/conditions (e.g. if Evaluator == false route back)
+  
+  workflowVersion   WorkflowVersion @relation(fields: [workflowVersionId], references: [id], onDelete: Cascade)
+  agent             Agent           @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@map("workflow_steps")
+}
+
+// --- AGENT MODELS ---
+
+model Agent {
+  id                String   @id @default(uuid())
+  workflowVersionId String
+  name              String
+  role              String
+  createdAt         DateTime @default(now())
+  
+  workflowVersion   WorkflowVersion @relation(fields: [workflowVersionId], references: [id], onDelete: Cascade)
+  versions          AgentVersion[]
+  steps             WorkflowStep[]
+  runSteps          WorkflowRunStep[]
+
+  @@map("agents")
+}
+
+model AgentVersion {
+  id                String   @id @default(uuid())
+  agentId           String
+  version           Int      @default(1)
+  systemPrompt      String
+  llmModel          String   // e.g. minimax-m2.7, claude-3-5
+  inputZodSchema    Json     // Stringified JSON Schema for input validation
+  outputZodSchema   Json     // Expected output schema
+  constraints       Json?    // Detailed negative constraints (array of strings)
+  inputDependencies Json?    // Required data from previous nodes (array of strings)
+  
+  agent             Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  permissions       ToolPermission[]
+  subgraphs         AgentSubgraph[]
+
+  @@map("agent_versions")
+}
+
+model AgentSubgraph {
+  id              String   @id @default(uuid())
+  agentVersionId  String
+  graphJson       Json     // Compiled subgraph representation
+  
+  agentVersion    AgentVersion @relation(fields: [agentVersionId], references: [id], onDelete: Cascade)
+
+  @@map("agent_subgraphs")
+}
+
+// --- TOOL & CAPABILITY MODELS ---
+
+model ToolRegistry {
+  id          String   @id @default(uuid())
+  tenantId    String
+  name        String   // e.g., "GitHub_MCP", "Shotstack_API", "Browser_Fallback"
+  type        String   // MCP, REST_API, BROWSER
+  configJson  Json?    // Base URL, specific parameters
+
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  permissions ToolPermission[]
+  capabilityMaps CapabilityMap[]
+
+  @@map("tool_registry")
+}
+
+model ToolPermission {
+  id             String   @id @default(uuid())
+  agentVersionId String
+  toolId         String
+  allowedActions Json     // e.g. ["read_repo", "write_repo"]
+
+  agentVersion   AgentVersion @relation(fields: [agentVersionId], references: [id], onDelete: Cascade)
+  tool           ToolRegistry @relation(fields: [toolId], references: [id], onDelete: Cascade)
+
+  @@map("tool_permissions")
+}
+
+model CapabilityMap {
+  id              String   @id @default(uuid())
+  toolId          String
+  capabilityTag   String   // e.g. "code_editing", "video_rendering", "visual_navigation"
+  
+  tool            ToolRegistry @relation(fields: [toolId], references: [id], onDelete: Cascade)
+
+  @@map("capability_maps")
+}
+
+// --- VERIFICATION & AUDIT MODELS ---
+
+model WorkflowVerification {
+  id                String   @id @default(uuid())
+  workflowVersionId String
+  isValid           Boolean
+  compilationErrors Json?
+  langgraphHash     String?
+  verifiedAt        DateTime @default(now())
+
+  @@map("workflow_verifications")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  tenantId    String
+  action      String   // e.g., VAULT_DECRYPT, WORKFLOW_LAUNCH, FALLBACK_TRIGGERED
+  detailsJson Json
+  createdAt   DateTime @default(now())
+
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("audit_logs")
+}
+
+// --- EXECUTION & TRACKING MODELS ---
+
+model WorkflowRun {
+  id                String   @id @default(uuid())
+  tenantId          String
+  workflowVersionId String
+  triggerRunId      String?  // Links to trigger.dev external execution ID
+  status            String   @default("PENDING") // PENDING, RUNNING, PAUSED, FAILED, COMPLETE
+  mode              String   @default("SINGLE_RUN") // SINGLE_RUN, AUTONOMOUS_24_7
+  inputsJson        Json
+  startedAt         DateTime @default(now())
+  completedAt       DateTime?
+
+  tenant            Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  workflowVersion   WorkflowVersion @relation(fields: [workflowVersionId], references: [id], onDelete: Cascade)
+  runSteps          WorkflowRunStep[]
+  outputs           WorkflowOutput[]
+  actionsRequired   ActionRequired[]
+  assetRecords      AssetRecord[]
+
+  @@map("workflow_runs")
+}
+
+model WorkflowRunStep {
+  id             String   @id @default(uuid())
+  runId          String
+  agentId        String
+  status         String   // PENDING, YIELDED, COMPLETE, FAILED
+  inputsJson     Json?
+  outputsJson    Json?
+  startedAt      DateTime @default(now())
+  completedAt    DateTime?
+
+  run            WorkflowRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  agent          Agent       @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@map("workflow_run_steps")
+}
+
+model WorkflowOutput {
+  id          String   @id @default(uuid())
+  runId       String
+  finalJson   Json?
+  createdAt   DateTime @default(now())
+
+  run         WorkflowRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@map("workflow_outputs")
+}
+
+model AssetRecord {
+  id            String   @id @default(uuid())
+  tenantId      String
+  runId         String?   // Link to the specific execution run
+  s3Uri         String?
+  externalLinks ExternalAssetLink[]
+  createdAt     DateTime @default(now())
+
+  run           WorkflowRun? @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@map("asset_records")
+}
+
+model ExternalAssetLink {
+  id            String   @id @default(uuid())
+  assetRecordId String
+  platform      String   // e.g., "YouTube", "Shopify"
+  url           String
+  
+  assetRecord   AssetRecord @relation(fields: [assetRecordId], references: [id], onDelete: Cascade)
+
+  @@map("external_asset_links")
+}
+
+model SessionRecord {
+  id               String   @id @default(uuid())
+  tenantId         String
+  browserSessionId String   @unique // Browserbase session tracking
+  status           String   // ACTIVE, CLOSED, TIMEOUT
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@map("session_records")
+}
+
+model ActionRequired {
+  id                String   @id @default(uuid())
+  runId             String?  // null for pre-workflow verification actions
+  tenantId          String?  // set for pre-workflow verification actions
+  browserSessionId  String?  // live Browserbase session ID — used to re-attach for OTP submission
+  type              String   // "MISSING_CREDENTIALS" | "HUMAN_APPROVAL" | "OTP_REQUIRED"
+  description       String
+  fields            Json     // { requiredFields: string[], serviceName?: string }
+  status            String   @default("PENDING") // PENDING, RESOLVED, FAILED
+  createdAt         DateTime @default(now())
+
+  run         WorkflowRun? @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@map("actions_required")
+}
