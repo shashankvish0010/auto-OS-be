@@ -133,21 +133,22 @@ export class WorkflowCompilationService {
         });
 
         try {
+          // 2. Prepare Execution Context
           const permissions = agentVer?.permissions || [];
-          const tools: any[] = [];
-          
-          // Inject Protocols
+          const tools: any[] = [
+            ExecutionToolService.createMediaIngestTool(state.tenantId) // Always inject system tools
+          ];
+
+          // Inject Registered Protocols (MCP, etc)
           for (const perm of permissions) {
             if (perm.tool.type === 'MCP') {
               const config = perm.tool.configJson as any;
               tools.push(ExecutionToolService.createMCPTool(config.baseUrl, perm.tool.name));
-            } else if (perm.tool.name === 'media_manager_ingest') {
-              tools.push(ExecutionToolService.createMediaIngestTool(state.tenantId));
             }
           }
 
           let executionResult: WorkflowNodeResult;
-          const browserPermission = permissions.find(p => p.tool.type === 'BROWSER');
+          const browserPermission = permissions.find((p: any) => p.tool.type === 'BROWSER');
 
           // 3. Delegate to Execution Service
           if (browserPermission) {
@@ -224,7 +225,7 @@ export class WorkflowCompilationService {
       const allTargets = edges
         .map((e: any) => reactFlowIdToNodeName[e.target] ?? reactFlowIdToNodeName[e.targetId] ?? null)
         .filter(Boolean) as string[];
-      
+
       const pathMap: Record<string, string | typeof END> = { halt: END };
       allTargets.forEach((target: string, i: number) => {
         pathMap[`next_${i}`] = target;
@@ -310,7 +311,7 @@ export class WorkflowCompilationService {
       workflowBuilder.addEdge(START, orphan as any);
       logger.info(`[OS Kernel] Added edge: START → ${orphan}`);
     }
-    
+
     const compiled = workflowBuilder.compile();
     // Cache by version ID with TTL so updated workflows take effect
     compiledGraphCache.set(workflowVersionId, { graph: compiled, compiledAt: Date.now() });
