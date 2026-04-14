@@ -2,7 +2,8 @@ import { task, timeout } from "@trigger.dev/sdk/v3";
 import { logger } from "../utils/logger";
 import { VaultService } from '../services/vault.service';
 import { WorkflowCompilationService } from '../services/workflow.compilation.service';
-import { OSKernelState, WorkflowNodeResult } from '../types/workflow.types';
+import { WorkflowAnalysisService } from '../services/workflow.analysis.service';
+import { OSKernelState } from '../types/workflow.types';
 
 // NOTE: Prisma initialized inside task.run() to avoid module-level initialization that breaks Trigger.dev
 
@@ -45,7 +46,7 @@ export const masterAgentTask = task({
 
       // 5. Invoke the Graph with standard payload
       logger.info(`[OS Kernel Dynamic Orchestrator] Invoking LangGraph for Run ${runId} (Version ${run.workflowVersionId})`);
-      
+
       const executionResult = await app.invoke({
         globalPrompt: prompt,
         tenantId,
@@ -65,9 +66,9 @@ export const masterAgentTask = task({
       // 6. Finalize the Run in the Database
       await prisma.workflowRun.update({
         where: { id: runId },
-        data: { 
-          status: 'COMPLETE', 
-          completedAt: new Date() 
+        data: {
+          status: 'COMPLETE',
+          completedAt: new Date()
         }
       });
 
@@ -84,12 +85,60 @@ export const masterAgentTask = task({
 
     } catch (error: any) {
       logger.error(`[OS Kernel Dynamic Orchestrator] FATAL ERROR in Run ${runId}: ${error.message}`);
-      
+
       // Update Database with failure state
       await prisma.workflowRun.update({
         where: { id: runId },
         data: { status: 'FAILED' }
-      }).catch(err => logger.error("Failed to update failure status in DB", err));
+      }).catch((err: any) => logger.error("Failed to update failure status in DB", err));
+
+      throw error;
+    }
+  },
+});
+
+/**
+ * Background Drafting Orchestrator
+ * Handles long-running LLM drafting processes.
+ */
+export const draftWorkflowTask = task({
+  id: "draft-workflow",
+  retry: {
+    maxAttempts: 1,
+  },
+  run: async (payload: { draftId: string; tenantId: string; prompt: string }) => {
+    const { draftId, tenantId, prompt } = payload;
+    logger.info(`[Drafting Task] Starting Draft ${draftId} for Tenant ${tenantId}`);
+
+    const prisma = VaultService.getPrisma();
+
+    try {
+      const draftResult = await WorkflowAnalysisService.draftWorkflowFromPrompt(
+        tenantId,
+        prompt
+      );
+
+      await prisma.workflowDraft.update({
+        where: { id: draftId },
+        data: {
+          status: 'COMPLETED',
+          result: draftResult as any
+        }
+      });
+
+      logger.info(`[Drafting Task] Draft ${draftId} completed successfully.`);
+      return { success: true };
+
+    } catch (error: any) {
+      logger.error(`[Drafting Task] FAILED for Draft ${draftId}: ${error.message}`);
+
+      await prisma.workflowDraft.update({
+        where: { id: draftId },
+        data: {
+          status: 'FAILED',
+          error: error.message
+        }
+      }).catch((err: any) => logger.error("Failed to update draft failure status in DB", err));
 
       throw error;
     }

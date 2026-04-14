@@ -295,3 +295,17 @@ model ActionRequired {
 
   @@map("actions_required")
 }
+
+model WorkflowDraft {
+  id                String   @id @default(uuid())
+  tenantId          String
+  prompt            String
+  status            String   @default("PENDING") // PENDING, COMPLETED, FAILED
+  result            Json?
+  error     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("workflow_drafts")
+}
+
