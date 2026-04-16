@@ -136,9 +136,10 @@ export async function createStagehand(opts: CreateStagehandOptions): Promise<Sta
     },
     browserbaseSessionID: sessionId,
     keepAlive,
-    experimental: true,
+    experimental: false, // Use stable mode for production reliability
     logger: (logLine: LogLine) => {
-      if (logLine.level !== undefined && logLine.level <= 1) {
+      // Scale up to level 2 to capture selector attempts/errors
+      if (logLine.level !== undefined && logLine.level <= 2) {
         logger.info(`[Stagehand:${logLine.category}] ${logLine.message}`);
       }
     },
