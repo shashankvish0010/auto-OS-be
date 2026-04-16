@@ -421,36 +421,59 @@ export class BrowserRuntimeService {
   // LIFECYCLE
   // ---------------------------------------------------------------------------
 
+  // --- Global Tenant Lock to prevent parallel session stealing ---
+  private static tenantLocks = new Map<string, Promise<void>>();
+
+  private static async acquireTenantLock(tenantId: string): Promise<() => void> {
+    const existing = this.tenantLocks.get(tenantId) || Promise.resolve();
+    let release: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.tenantLocks.set(tenantId, existing.then(() => next));
+    await existing;
+    return () => release!();
+  }
+
   /**
    * Acquires a Stagehand instance with a persistent or fresh Browserbase session.
    * Retries init up to 3 times with exponential backoff + jitter.
+   * Includes a global tenant lock to prevent parallel nodes from stealing sessions.
    */
   public static async acquireRuntime(
     tenantId: string,
     _state?: Record<string, unknown>,
     llmModel: string = aiProvider.modelName,
-  ): Promise<{ stagehand: Stagehand; sessionId: string; contextId: string }> {
-    const result = await BrowserbaseFactory.createSession({ tenantId });
-    const sessionId = result.session.id;
-    const contextId = result.contextId;
+  ): Promise<{ stagehand: Stagehand; sessionId: string; contextId: string; releaseLock: () => void }> {
+    // 1. Acquire the lock for this tenant to avoid session stealing
+    const releaseLock = await this.acquireTenantLock(tenantId);
+    
+    try {
+      const result = await BrowserbaseFactory.createSession({ tenantId });
+      const sessionId = result.session.id;
+      const contextId = result.contextId;
 
-    const MAX_INIT_RETRIES = 3;
-    let lastError: any;
-    for (let attempt = 0; attempt <= MAX_INIT_RETRIES; attempt++) {
-      try {
-        const stagehand = await BrowserbaseFactory.createStagehand({ sessionId, llmModel });
-        return { stagehand, sessionId, contextId };
-      } catch (error: any) {
-        lastError = error;
-        logger.warn(`[BrowserRuntime] Stagehand init attempt ${attempt + 1}/${MAX_INIT_RETRIES + 1} failed: ${error.message}`);
-        if (attempt < MAX_INIT_RETRIES) {
-          const baseDelay = 1000 * Math.pow(2, attempt);
-          const jitter = Math.random() * 1000;
-          await new Promise(r => setTimeout(r, baseDelay + jitter));
+      const MAX_INIT_RETRIES = 3;
+      let lastError: any;
+      for (let attempt = 0; attempt <= MAX_INIT_RETRIES; attempt++) {
+        try {
+          const stagehand = await BrowserbaseFactory.createStagehand({ sessionId, llmModel });
+          return { stagehand, sessionId, contextId, releaseLock };
+        } catch (error: any) {
+          lastError = error;
+          logger.warn(`[BrowserRuntime] Stagehand init attempt ${attempt + 1}/${MAX_INIT_RETRIES + 1} failed: ${error.message}`);
+          if (attempt < MAX_INIT_RETRIES) {
+            const baseDelay = 1000 * Math.pow(2, attempt);
+            const jitter = Math.random() * 1000;
+            await new Promise(r => setTimeout(r, baseDelay + jitter));
+          }
         }
       }
+      throw new Error(`Failed to initialize Stagehand after ${MAX_INIT_RETRIES + 1} attempts: ${lastError?.message}`);
+    } catch (err: any) {
+      releaseLock(); // Must release if acquisition fails before returning
+      throw err;
     }
-    throw new Error(`Failed to initialize Stagehand after ${MAX_INIT_RETRIES + 1} attempts: ${lastError?.message}`);
   }
 
   /**

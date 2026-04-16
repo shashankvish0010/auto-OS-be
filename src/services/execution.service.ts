@@ -69,13 +69,15 @@ export class ExecutionService {
     tools: any[]
   ): Promise<WorkflowNodeResult> {
     let stagehand: any = null;
+    let lockReleaser: (() => void) | null = null;
     try {
-      const { stagehand: runtime, sessionId, contextId } = await BrowserRuntimeService.acquireRuntime(
+      const { stagehand: runtime, sessionId, contextId, releaseLock } = await BrowserRuntimeService.acquireRuntime(
         state.tenantId,
         undefined,
         agentVer.llmModel
       );
       stagehand = runtime;
+      lockReleaser = releaseLock;
 
       // 1. Resolve Credentials
       let stepVariables: Record<string, any> = {};
@@ -102,8 +104,8 @@ export class ExecutionService {
 
       // 3. Invoke Agent — no timeout, browser tasks run until the agent completes
       const systemPrompt = await this.buildSystemPrompt(state, agentVer);
-      const userMessage = this.buildUserMessage(state.globalPrompt, agentVer.systemPrompt);
-      logger.info(`[OS Kernel Browser] Agent ${agentVer.llmModel} scoped to: ${agentVer.systemPrompt.slice(0, 120)}...`);
+      const userMessage = this.buildUserMessage(state.globalPrompt); // Only pass globalPrompt here
+      logger.info(`[OS Kernel Browser] Agent ${agentVer.llmModel} scoped to: ${agentVer.systemPrompt.slice(0, 50)}...`);
       const agentResult = await agent.invoke({
         messages: [
           new SystemMessage(systemPrompt),
@@ -122,6 +124,7 @@ export class ExecutionService {
 
     } finally {
       await BrowserRuntimeService.releaseRuntime(stagehand);
+      if (lockReleaser) lockReleaser();
     }
   }
 
@@ -137,8 +140,8 @@ export class ExecutionService {
     const agent = createReactAgent({ llm: llm as any, tools });
 
     const systemPrompt = await this.buildSystemPrompt(state, agentVer);
-    const userMessage = this.buildUserMessage(state.globalPrompt, agentVer.systemPrompt);
-    logger.info(`[OS Kernel Native] Agent ${agentVer.llmModel} scoped to: ${agentVer.systemPrompt.slice(0, 120)}...`);
+    const userMessage = this.buildUserMessage(state.globalPrompt);
+    logger.info(`[OS Kernel Native] Agent ${agentVer.llmModel} scoped to: ${agentVer.systemPrompt.slice(0, 50)}...`);
     const agentResult = await agent.invoke({
       messages: [
         new SystemMessage(systemPrompt),
@@ -167,8 +170,8 @@ export class ExecutionService {
     let resultText = "";
 
     const systemPrompt = await this.buildSystemPrompt(state, agentVer);
-    const userMessage = this.buildUserMessage(state.globalPrompt, agentVer.systemPrompt);
-    logger.info(`[OS Kernel Reasoning] Agent ${modelName} scoped to: ${agentVer.systemPrompt.slice(0, 120)}...`);
+    const userMessage = this.buildUserMessage(state.globalPrompt);
+    logger.info(`[OS Kernel Reasoning] Agent ${modelName} scoped to: ${agentVer.systemPrompt.slice(0, 50)}...`);
 
     if (modelName.toLowerCase().startsWith("minimax")) {
       resultText = await MinimaxService.executeCompletion({

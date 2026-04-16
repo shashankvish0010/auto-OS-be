@@ -26,7 +26,15 @@ export class StagehandToolService {
   ): Promise<{ tools: DynamicTool[] }> {
     // Utility: Resilient action wrapper
     // Must be defined before use in DynamicTool declarations
-    const resilientAction = async ({
+    // Serialize all tool calls to prevent concurrent Stagehand operations
+    let toolLock = Promise.resolve();
+    const withLock = async <T>(fn: () => Promise<T>): Promise<T> => {
+      const next = toolLock.then(fn);
+      toolLock = next.then(() => {}).catch(() => {});
+      return next;
+    };
+
+    const resilientAction = async <T>({
       actionFn,
       verifyFn,
       retries = 2,
@@ -35,20 +43,20 @@ export class StagehandToolService {
       successSelector,
       label = ''
     }: {
-      actionFn: () => Promise<any>,
+      actionFn: () => Promise<T>,
       verifyFn: () => Promise<boolean>,
       retries?: number,
       screenshotOnFail?: boolean,
       errorSelector?: string,
       successSelector?: string,
       label?: string
-    }) => {
+    }): Promise<T | { success: boolean }> => {
       let lastError;
       for (let attempt = 0; attempt <= retries; attempt++) {
         try {
-          await actionFn();
+          const result = await withLock(actionFn);
           const verified = await verifyFn();
-          if (verified) return { success: true };
+          if (verified) return result ?? { success: true };
           throw new Error('Post-action verification failed');
         } catch (err: any) {
           lastError = err;
@@ -114,7 +122,7 @@ export class StagehandToolService {
         return resilientAction({
           actionFn: async () => {
             logger.info(`[BrowserTool:Act] ${action}`);
-            await stagehand.act(action, { variables });
+            return await stagehand.act(action, { variables });
           },
           verifyFn: async () => {
             // Optionally, check for a success toast/banner or DOM change
@@ -143,10 +151,10 @@ export class StagehandToolService {
             if (instruction.startsWith('JSON:')) {
               const schemaDescription = instruction.slice('JSON:'.length).trim();
               const schema = z.object({ data: z.any().describe(schemaDescription) });
-              await stagehand.extract(instruction, schema);
+              return await stagehand.extract(instruction, schema);
             } else {
               const schema = z.object({ data: z.string().describe(instruction) });
-              await stagehand.extract(instruction, schema);
+              return await stagehand.extract(instruction, schema);
             }
           },
           verifyFn: async () => {
@@ -165,14 +173,16 @@ export class StagehandToolService {
       name: "observe",
       description: "Discover interactive elements on the current page. Input: optional focus instruction.",
       func: async (instruction: string = "") => {
-        try {
-          logger.info(`[BrowserTool:Observe] ${instruction || '(full page)'}`);
-          const result = await stagehand.observe(instruction);
-          return JSON.stringify(result);
-        } catch (error: any) {
-          logger.error(`[BrowserTool:Observe] ${error.message}`);
-          throw new Error(`Observe failed: ${error.message}`);
-        }
+        return withLock(async () => {
+          try {
+            logger.info(`[BrowserTool:Observe] ${instruction || '(full page)'}`);
+            const result = await stagehand.observe(instruction);
+            return JSON.stringify(result);
+          } catch (error: any) {
+            logger.error(`[BrowserTool:Observe] ${error.message}`);
+            throw new Error(`Observe failed: ${error.message}`);
+          }
+        });
       },
     });
 
@@ -189,33 +199,35 @@ Input: JSON string with keys:
   filePath  — S3 URL, HTTP URL, or absolute local path of the file to upload
 Example: {"selector": "input[type=file]", "filePath": "https://bucket.s3.amazonaws.com/image.png"}`,
       func: async (input: string) => {
-        try {
-          const { selector, filePath } = JSON.parse(input);
-          if (!selector) throw new Error('upload_file requires a selector.');
-          if (!filePath) throw new Error('upload_file requires a filePath.');
+        return withLock(async () => {
+          try {
+            const { selector, filePath } = JSON.parse(input);
+            if (!selector) throw new Error('upload_file requires a selector.');
+            if (!filePath) throw new Error('upload_file requires a filePath.');
 
-          let localPath: string = filePath;
+            let localPath: string = filePath;
 
-          // Auto-download remote URLs to /tmp
-          if (filePath.startsWith('http://') || filePath.startsWith('https://')) {
-            const os = await import('os');
-            const fsP = await import('fs/promises');
-            const pathMod = await import('path');
-            const fileName = `${pathMod.default.basename(new URL(filePath).pathname)}_${Date.now()}` || `upload_${Date.now()}`;
-            localPath = pathMod.default.join(os.default.tmpdir(), fileName);
-            logger.info(`[BrowserTool:UploadFile] Downloading ${filePath} → ${localPath}`);
-            const res = await fetch(filePath);
-            if (!res.ok) throw new Error(`Download failed: ${res.status} ${res.statusText}`);
-            await fsP.writeFile(localPath, Buffer.from(await res.arrayBuffer()));
+            // Auto-download remote URLs to /tmp
+            if (filePath.startsWith('http://') || filePath.startsWith('https://')) {
+              const os = await import('os');
+              const fsP = await import('fs/promises');
+              const pathMod = await import('path');
+              const fileName = `${pathMod.default.basename(new URL(filePath).pathname)}_${Date.now()}` || `upload_${Date.now()}`;
+              localPath = pathMod.default.join(os.default.tmpdir(), fileName);
+              logger.info(`[BrowserTool:UploadFile] Downloading ${filePath} → ${localPath}`);
+              const res = await fetch(filePath);
+              if (!res.ok) throw new Error(`Download failed: ${res.status} ${res.statusText}`);
+              await fsP.writeFile(localPath, Buffer.from(await res.arrayBuffer()));
+            }
+
+            logger.info(`[BrowserTool:UploadFile] Setting "${localPath}" on "${selector}"`);
+            await getPage().locator(selector).setInputFiles(localPath);
+            return `File uploaded successfully to ${selector}`;
+          } catch (error: any) {
+            logger.error(`[BrowserTool:UploadFile] ${error.message}`);
+            throw new Error(`File upload failed: ${error.message}`);
           }
-
-          logger.info(`[BrowserTool:UploadFile] Setting "${localPath}" on "${selector}"`);
-          await getPage().locator(selector).setInputFiles(localPath);
-          return `File uploaded successfully to ${selector}`;
-        } catch (error: any) {
-          logger.error(`[BrowserTool:UploadFile] ${error.message}`);
-          throw new Error(`File upload failed: ${error.message}`);
-        }
+        });
       },
     });
 
@@ -234,27 +246,29 @@ Input: JSON string with keys:
   timeoutMs  — max wait in milliseconds (default: 600000 = 10 minutes)
 Example: {"selector": ".generation-complete", "timeoutMs": 600000}`,
       func: async (input: string) => {
-        try {
-          const { selector, timeoutMs = 600000 } = JSON.parse(input);
-          if (!selector) throw new Error('wait_for_element requires a selector.');
-          logger.info(`[BrowserTool:WaitForElement] Polling "${selector}" for up to ${timeoutMs}ms`);
-          const pollLocator = getPage().locator(selector);
-          const deadline = Date.now() + timeoutMs;
-          let interval = 500; // Start at 500ms, double each iteration, cap at 10s
-          while (Date.now() < deadline) {
-            if (await pollLocator.isVisible()) break;
-            await new Promise(r => setTimeout(r, interval));
-            interval = Math.min(interval * 2, 10000);
+        return withLock(async () => {
+          try {
+            const { selector, timeoutMs = 600000 } = JSON.parse(input);
+            if (!selector) throw new Error('wait_for_element requires a selector.');
+            logger.info(`[BrowserTool:WaitForElement] Polling "${selector}" for up to ${timeoutMs}ms`);
+            const pollLocator = getPage().locator(selector);
+            const deadline = Date.now() + timeoutMs;
+            let interval = 500; // Start at 500ms, double each iteration, cap at 10s
+            while (Date.now() < deadline) {
+              if (await pollLocator.isVisible()) break;
+              await new Promise(r => setTimeout(r, interval));
+              interval = Math.min(interval * 2, 10000);
+            }
+            if (!(await pollLocator.isVisible())) {
+              throw new Error(`Element "${selector}" not visible after ${timeoutMs}ms`);
+            }
+            logger.info(`[BrowserTool:WaitForElement] "${selector}" appeared.`);
+            return `Element "${selector}" is now visible.`;
+          } catch (error: any) {
+            logger.error(`[BrowserTool:WaitForElement] ${error.message}`);
+            throw new Error(`Wait failed (element never appeared): ${error.message}`);
           }
-          if (!(await pollLocator.isVisible())) {
-            throw new Error(`Element "${selector}" not visible after ${timeoutMs}ms`);
-          }
-          logger.info(`[BrowserTool:WaitForElement] "${selector}" appeared.`);
-          return `Element "${selector}" is now visible.`;
-        } catch (error: any) {
-          logger.error(`[BrowserTool:WaitForElement] ${error.message}`);
-          throw new Error(`Wait failed (element never appeared): ${error.message}`);
-        }
+        });
       },
     });
 
@@ -267,18 +281,20 @@ Example: {"selector": ".generation-complete", "timeoutMs": 600000}`,
       name: "screenshot",
       description: "Capture a screenshot of the current page and upload it to S3. Returns the S3 URL. Input: optional label string for the filename.",
       func: async (label: string = "") => {
-        try {
-          logger.info(`[BrowserTool:Screenshot] Capturing page.`);
-          const buffer = await getPage().screenshot({ type: 'png' });
-          const slug = label.replace(/\s+/g, '_').replace(/[^\w-]/g, '').toLowerCase() || 'capture';
-          const key = `screenshots/${tenantId ?? 'global'}/${slug}_${Date.now()}.png`;
-          const url = await S3Service.uploadBufferAndGetSignedUrl(buffer, key, 'image/png');
-          logger.info(`[BrowserTool:Screenshot] Uploaded → ${url}`);
-          return url;
-        } catch (error: any) {
-          logger.error(`[BrowserTool:Screenshot] ${error.message}`);
-          throw new Error(`Screenshot failed: ${error.message}`);
-        }
+        return withLock(async () => {
+          try {
+            logger.info(`[BrowserTool:Screenshot] Capturing page.`);
+            const buffer = await getPage().screenshot({ type: 'png' });
+            const slug = label.replace(/\s+/g, '_').replace(/[^\w-]/g, '').toLowerCase() || 'capture';
+            const key = `screenshots/${tenantId ?? 'global'}/${slug}_${Date.now()}.png`;
+            const url = await S3Service.uploadBufferAndGetSignedUrl(buffer, key, 'image/png');
+            logger.info(`[BrowserTool:Screenshot] Uploaded → ${url}`);
+            return url;
+          } catch (error: any) {
+            logger.error(`[BrowserTool:Screenshot] ${error.message}`);
+            throw new Error(`Screenshot failed: ${error.message}`);
+          }
+        });
       },
     });
 
@@ -291,14 +307,16 @@ Example: {"selector": ".generation-complete", "timeoutMs": 600000}`,
       name: "get_page_url",
       description: "Return the current URL of the active page. Use after redirects, OAuth flows, or navigation to get the final URL.",
       func: async (_: string) => {
-        try {
-          const url = getPage().url();
-          logger.info(`[BrowserTool:GetPageUrl] ${url}`);
-          return url;
-        } catch (error: any) {
-          logger.error(`[BrowserTool:GetPageUrl] ${error.message}`);
-          throw new Error(`Get URL failed: ${error.message}`);
-        }
+        return withLock(async () => {
+          try {
+            const url = getPage().url();
+            logger.info(`[BrowserTool:GetPageUrl] ${url}`);
+            return url;
+          } catch (error: any) {
+            logger.error(`[BrowserTool:GetPageUrl] ${error.message}`);
+            throw new Error(`Get URL failed: ${error.message}`);
+          }
+        });
       },
     });
 
