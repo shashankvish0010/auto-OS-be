@@ -30,7 +30,7 @@ export class StagehandToolService {
     let toolLock = Promise.resolve();
     const withLock = async <T>(fn: () => Promise<T>): Promise<T> => {
       const next = toolLock.then(fn);
-      toolLock = next.then(() => {}).catch(() => {});
+      toolLock = next.then(() => { }).catch(() => { });
       return next;
     };
 
@@ -54,24 +54,33 @@ export class StagehandToolService {
       let lastError;
       for (let attempt = 0; attempt <= retries; attempt++) {
         try {
-          const result = await withLock(actionFn);
+          const ACTION_TIMEOUT_MS = 60000; // 60s
+          const timeoutPromise = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error(`Action ${label} timed out after 60s`)), ACTION_TIMEOUT_MS)
+          );
+
+          const result = await Promise.race([withLock(actionFn), timeoutPromise]) as T;
           const verified = await verifyFn();
           if (verified) return result ?? { success: true };
           throw new Error('Post-action verification failed');
         } catch (err: any) {
           lastError = err;
-          logger.warn(`[ResilientAction] Attempt ${attempt + 1} failed: ${err.message}`);
+          logger.warn(`[BrowserTool:Error] ${label} attempt ${attempt + 1}/${retries + 1} failed: ${err.message}`);
+
           if (screenshotOnFail) {
             try {
               const buffer = await getPage().screenshot({ type: 'png' });
               const key = `screenshots/resilient/${label || 'fail'}_${Date.now()}.png`;
               await S3Service.uploadBufferAndGetSignedUrl(buffer, key, 'image/png');
-            } catch {}
+            } catch { }
           }
-          if (attempt < retries) await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
+          if (attempt < retries) {
+            const delay = 500 * (attempt + 1);
+            await new Promise(r => setTimeout(r, delay));
+          }
         }
       }
-      throw new Error(`Resilient action failed after ${retries + 1} attempts: ${lastError?.message}`);
+      throw new Error(`Resilient action ${label} failed after ${retries + 1} attempts: ${lastError?.message}`);
     };
     logger.info(`[StagehandToolService] Generating browser toolkit.`);
 
@@ -95,7 +104,7 @@ export class StagehandToolService {
             await getPage().goto(url, { waitUntil: 'domcontentloaded', timeoutMs: 30000 });
             try {
               await getPage().waitForLoadState('networkidle', 15000);
-            } catch {}
+            } catch { }
           },
           verifyFn: async () => {
             // Confirm navigation by checking URL and DOM

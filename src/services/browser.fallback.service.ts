@@ -42,7 +42,7 @@ const AtomicStepSchema = z.object({
   schema: z.string().nullable().describe("Custom data extraction goal or schema description for EXTRACT actions."),
   selector: z.string().nullable().optional().describe("CSS/XPath selector for UPLOAD_FILE (file input) or WAIT_FOR_ELEMENT."),
   filePath: z.string().nullable().optional().describe("S3 URL or absolute server file path for UPLOAD_FILE actions."),
-  timeoutMs: z.number().optional().describe("Max wait time in ms for WAIT (element polling) and UPLOAD_FILE. Default: 60000."),
+  timeout: z.number().optional().describe("Max wait time in ms for WAIT (element polling) and UPLOAD_FILE. Default: 60000."),
 });
 
 const PlanSchema = z.object({
@@ -103,17 +103,17 @@ export class BrowserFallbackService {
         const decryptedValue = await VaultService.getDecryptedCredential({ tenantId }, boundCredentialKey);
         if (decryptedValue) {
           try {
-              const creds = JSON.parse(decryptedValue);
-              // Use Stagehand %variable% pattern to avoid sending secrets to the LLM
-              stepVariables = {
-                username: creds.username || creds.email || creds.user || creds.login,
-                password: creds.password || creds.pass || creds.secret
-              };
-              logger.info(`[Service] Bound secure variables for ${boundCredentialKey}. Proceeding with masked instructions.`);
+            const creds = JSON.parse(decryptedValue);
+            // Use Stagehand %variable% pattern to avoid sending secrets to the LLM
+            stepVariables = {
+              username: creds.username || creds.email || creds.user || creds.login,
+              password: creds.password || creds.pass || creds.secret
+            };
+            logger.info(`[Service] Bound secure variables for ${boundCredentialKey}. Proceeding with masked instructions.`);
           } catch (e) {
-              // Fallback for non-JSON plaintext credentials
-              stepVariables = { credentials: decryptedValue };
-              logger.info(`[Service] Bound raw secure variable for ${boundCredentialKey}.`);
+            // Fallback for non-JSON plaintext credentials
+            stepVariables = { credentials: decryptedValue };
+            logger.info(`[Service] Bound raw secure variable for ${boundCredentialKey}.`);
           }
         }
       }
@@ -182,21 +182,21 @@ export class BrowserFallbackService {
                 } else {
                   logger.info(`[ACT] Executing via hybrid agent: ${step.instruction}`);
                   const agent = stagehand.agent({
-                      mode: "hybrid",
-                      model: aiProvider.modelName,
-                      systemPrompt: BROWSER_AUDITOR_SYSTEM_PROMPT,
+                    mode: "hybrid",
+                    model: aiProvider.modelName,
+                    systemPrompt: BROWSER_AUDITOR_SYSTEM_PROMPT,
                   });
 
                   const agentResult = await agent.execute({
-                      instruction: step.instruction,
-                      maxSteps: 15,
-                      highlightCursor: true,
+                    instruction: step.instruction,
+                    maxSteps: 15,
+                    highlightCursor: true,
                   });
 
                   stepResult = {
-                      success: agentResult.success,
-                      message: agentResult.message,
-                      actions: agentResult.actions,
+                    success: agentResult.success,
+                    message: agentResult.message,
+                    actions: agentResult.actions,
                   };
                 }
                 break;
@@ -241,7 +241,7 @@ export class BrowserFallbackService {
               case 'WAIT': {
                 // If a selector is provided, poll until the element appears (async-generation wait).
                 // Otherwise fall back to a simple sleep.
-                const waitTimeoutMs = step.timeoutMs ?? 60000;
+                const waitTimeoutMs = step.timeout ?? 60000;
                 if (step.selector) {
                   logger.info(`[Kernel WAIT] Polling for selector "${step.selector}" (timeout ${waitTimeoutMs}ms)`);
                   const waitPage = stagehand.context.activePage() ?? stagehand.context.pages()[0];
@@ -335,15 +335,15 @@ export class BrowserFallbackService {
         }
         // 6. Smart Result Merging: Accumulate intelligence without overwriting with nulls/empty objects
         if (stepResult && typeof stepResult === 'object' && Object.keys(stepResult).length > 0) {
-            // Guard: If the new result has data: null but we already have data, don't overwrite.
-            const isNullExtraction = step.action === 'EXTRACT' && stepResult.data === null;
-            
-            if (isNullExtraction && (finalResult.data || finalResult.analysis)) {
-                logger.info(`[Kernel Result] Guarded against null extraction overwrite.`);
-            } else {
-                finalResult = { ...finalResult, ...stepResult };
-                logger.info(`[Kernel Result] Buffer updated: ${redactSecrets(JSON.stringify(finalResult).substring(0, 200), stepVariables)}...`);
-            }
+          // Guard: If the new result has data: null but we already have data, don't overwrite.
+          const isNullExtraction = step.action === 'EXTRACT' && stepResult.data === null;
+
+          if (isNullExtraction && (finalResult.data || finalResult.analysis)) {
+            logger.info(`[Kernel Result] Guarded against null extraction overwrite.`);
+          } else {
+            finalResult = { ...finalResult, ...stepResult };
+            logger.info(`[Kernel Result] Buffer updated: ${redactSecrets(JSON.stringify(finalResult).substring(0, 200), stepVariables)}...`);
+          }
         }
       }
 

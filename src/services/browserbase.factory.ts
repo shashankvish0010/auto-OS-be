@@ -136,9 +136,9 @@ export async function createStagehand(opts: CreateStagehandOptions): Promise<Sta
     },
     browserbaseSessionID: sessionId,
     keepAlive,
-    experimental: false, // Use stable mode for production reliability
+    experimental: true,
+    domSettleTimeout: 15000, // Renamed from domSettledTimeoutMs in v3
     logger: (logLine: LogLine) => {
-      // Scale up to level 2 to capture selector attempts/errors
       if (logLine.level !== undefined && logLine.level <= 2) {
         logger.info(`[Stagehand:${logLine.category}] ${logLine.message}`);
       }

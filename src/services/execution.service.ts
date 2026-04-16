@@ -36,25 +36,40 @@ export class ExecutionService {
 
   private static async buildSystemPrompt(
     state: OSKernelState,
-    agentVer: AgentVersion & { agent: Agent, permissions: (ToolPermission & { tool: ToolRegistry })[] }
+    agentVer: AgentVersion & { agent: Agent; permissions: (ToolPermission & { tool: ToolRegistry })[] }
   ): Promise<string> {
     const vaultStatusPrompt = await this.buildVaultStatusPrompt(state.tenantId, agentVer.permissions);
     const kernelProtocol = this.buildKernelProtocol();
     const memoryPrompt = this.buildMemoryPrompt(state.nodeOutputs);
-    return `${agentVer.systemPrompt}${vaultStatusPrompt}${kernelProtocol}${memoryPrompt}`;
+
+    // MOVE Global Prompt to the System Message as historical context only
+    const contextPrompt = `
+# WORKFLOW CONTEXT (READ-ONLY)
+The overall objective is: ${state.globalPrompt}
+Your node is one part of this workflow. Only use this for background info, not as your mission.
+    `;
+
+    return `${agentVer.systemPrompt}${vaultStatusPrompt}\n${contextPrompt}\n${kernelProtocol}${memoryPrompt}`;
   }
 
   private static buildUserMessage(globalPrompt: string, agentInstructions?: string): string {
     if (agentInstructions) {
       return [
-        '# YOUR ASSIGNED SUB-TASK (execute ONLY this):',
-        agentInstructions,
+        '# YOUR CURRENT MISSION:',
+        'Execute ONLY this specific sub-task. Do NOT deviate to other stages of the workflow.',
         '',
-        '# WORKFLOW CONTEXT (for background understanding only — do NOT execute other nodes\' tasks):',
-        globalPrompt,
+        agentInstructions,
       ].join('\n');
     }
-    return `Execute your specific sub-task instructions now. Global Objective: ${globalPrompt}`;
+    return `Execute your assigned sub-task now. Objective: ${globalPrompt}`;
+  }
+
+  private static autoDetectPlatforms(text: string): string[] {
+    const platforms = [
+      'PINTEREST', 'LINKEDIN', 'REDDIT', 'GOOGLE', 'GITHUB', 'HIGGSFIELD', 'SHOPIFY', 
+      'INSTAGRAM', 'FACEBOOK', 'TWITTER', 'X', 'YOUTUBE', 'TIKTOK'
+    ];
+    return platforms.filter(p => text.toUpperCase().includes(p));
   }
 
   // ---------------------------------------------------------------------------
@@ -80,21 +95,36 @@ export class ExecutionService {
       stagehand = runtime;
       lockReleaser = releaseLock;
 
-      // 1. Resolve Credentials
+      // 1. Resolve Credentials (Explicit Tool + Auto-Detected Platforms)
       let stepVariables: Record<string, any> = {};
-      const decryptedValue = await VaultService.getDecryptedCredential(
-        { tenantId: state.tenantId },
-        browserPermission.tool.name.toUpperCase()
-      );
-      if (decryptedValue) {
-        try {
-          const creds = JSON.parse(decryptedValue);
-          stepVariables = {
-            username: creds.username || creds.email || creds.user || creds.login,
-            password: creds.password || creds.pass || creds.secret
-          };
-        } catch {
-          stepVariables = { credentials: decryptedValue };
+      
+      // Auto-detect platforms from instructions to pre-fetch credentials
+      const platformsToFetch = this.autoDetectPlatforms(`${agentVer.systemPrompt} ${subTask || ''}`);
+      const toolName = browserPermission.tool.name.toUpperCase();
+      if (!platformsToFetch.includes(toolName)) platformsToFetch.push(toolName);
+
+      for (const platform of platformsToFetch) {
+        const decryptedValue = await VaultService.getDecryptedCredential(
+          { tenantId: state.tenantId },
+          platform
+        );
+        if (decryptedValue) {
+          logger.info(`[OS Kernel] Auto-injected credentials for platform: ${platform}`);
+          try {
+            const creds = JSON.parse(decryptedValue);
+            stepVariables = {
+              ...stepVariables,
+              [`${platform.toLowerCase()}_username`]: creds.username || creds.email || creds.user || creds.login,
+              [`${platform.toLowerCase()}_password`]: creds.password || creds.pass || creds.secret,
+              // Legacy compatibility if it's the primary tool
+              ...(platform === toolName && {
+                username: creds.username || creds.email || creds.user || creds.login,
+                password: creds.password || creds.pass || creds.secret
+              })
+            };
+          } catch {
+            stepVariables[platform.toLowerCase()] = decryptedValue;
+          }
         }
       }
 
