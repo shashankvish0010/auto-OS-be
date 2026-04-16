@@ -9,7 +9,7 @@ import { ExecutionToolService } from "./execution.tool.service";
 import { StagehandToolService } from "./stagehand.tool.service";
 import { MinimaxService } from "./minimax.service";
 import { OSKernelState, WorkflowNodeResult } from "../types/workflow.types";
-import { AgentVersion, ToolPermission, ToolRegistry } from "@prisma/client";
+import { Agent, AgentVersion, ToolPermission, ToolRegistry } from "@prisma/client";
 
 /**
  * PRODUCTION-GRADE EXECUTION SERVICE
@@ -36,7 +36,7 @@ export class ExecutionService {
 
   private static async buildSystemPrompt(
     state: OSKernelState,
-    agentVer: AgentVersion & { permissions: (ToolPermission & { tool: ToolRegistry })[] }
+    agentVer: AgentVersion & { agent: Agent, permissions: (ToolPermission & { tool: ToolRegistry })[] }
   ): Promise<string> {
     const vaultStatusPrompt = await this.buildVaultStatusPrompt(state.tenantId, agentVer.permissions);
     const kernelProtocol = this.buildKernelProtocol();
@@ -64,9 +64,10 @@ export class ExecutionService {
    */
   public static async executeBrowserStep(
     state: OSKernelState,
-    agentVer: AgentVersion & { permissions: (ToolPermission & { tool: ToolRegistry })[] },
+    agentVer: AgentVersion & { agent: Agent, permissions: (ToolPermission & { tool: ToolRegistry })[] },
     browserPermission: ToolPermission & { tool: ToolRegistry },
-    tools: any[]
+    tools: any[],
+    subTask?: string
   ): Promise<WorkflowNodeResult> {
     let stagehand: any = null;
     let lockReleaser: (() => void) | null = null;
@@ -102,10 +103,11 @@ export class ExecutionService {
       const llm = this.buildLlm(agentVer.llmModel);
       const agent = createReactAgent({ llm: llm as any, tools: [...browserToolkit.tools, ...tools] });
 
-      // 3. Invoke Agent — no timeout, browser tasks run until the agent completes
+      // 3. Invoke Agent — browser tasks run until the agent completes
       const systemPrompt = await this.buildSystemPrompt(state, agentVer);
-      const userMessage = this.buildUserMessage(state.globalPrompt); // Only pass globalPrompt here
-      logger.info(`[OS Kernel Browser] Agent ${agentVer.llmModel} scoped to: ${agentVer.systemPrompt.slice(0, 50)}...`);
+      const userMessage = this.buildUserMessage(state.globalPrompt, subTask); 
+      logger.info(`[OS Kernel Browser] Agent ${agentVer.agent.name} starting: ${subTask ? subTask.slice(0, 100) : 'Global Goal'}...`);
+      
       const agentResult = await agent.invoke({
         messages: [
           new SystemMessage(systemPrompt),
@@ -133,15 +135,16 @@ export class ExecutionService {
    */
   public static async executeNativeStep(
     state: OSKernelState,
-    agentVer: AgentVersion & { permissions: (ToolPermission & { tool: ToolRegistry })[] },
-    tools: any[]
+    agentVer: AgentVersion & { agent: Agent, permissions: (ToolPermission & { tool: ToolRegistry })[] },
+    tools: any[],
+    subTask?: string
   ): Promise<WorkflowNodeResult> {
     const llm = this.buildLlm(agentVer.llmModel);
     const agent = createReactAgent({ llm: llm as any, tools });
 
     const systemPrompt = await this.buildSystemPrompt(state, agentVer);
-    const userMessage = this.buildUserMessage(state.globalPrompt);
-    logger.info(`[OS Kernel Native] Agent ${agentVer.llmModel} scoped to: ${agentVer.systemPrompt.slice(0, 50)}...`);
+    const userMessage = this.buildUserMessage(state.globalPrompt, subTask);
+    logger.info(`[OS Kernel Native] Agent ${agentVer.agent.name} starting: ${subTask ? subTask.slice(0, 100) : 'Global Goal'}...`);
     const agentResult = await agent.invoke({
       messages: [
         new SystemMessage(systemPrompt),
@@ -164,14 +167,15 @@ export class ExecutionService {
    */
   public static async executeReasoningStep(
     state: OSKernelState,
-    agentVer: AgentVersion & { permissions: (ToolPermission & { tool: ToolRegistry })[] }
+    agentVer: AgentVersion & { agent: Agent, permissions: (ToolPermission & { tool: ToolRegistry })[] },
+    subTask?: string
   ): Promise<WorkflowNodeResult> {
     const modelName = agentVer.llmModel;
     let resultText = "";
 
     const systemPrompt = await this.buildSystemPrompt(state, agentVer);
-    const userMessage = this.buildUserMessage(state.globalPrompt);
-    logger.info(`[OS Kernel Reasoning] Agent ${modelName} scoped to: ${agentVer.systemPrompt.slice(0, 50)}...`);
+    const userMessage = this.buildUserMessage(state.globalPrompt, subTask);
+    logger.info(`[OS Kernel Reasoning] Agent ${agentVer.agent.name} starting: ${subTask ? subTask.slice(0, 100) : 'Global Goal'}...`);
 
     if (modelName.toLowerCase().startsWith("minimax")) {
       resultText = await MinimaxService.executeCompletion({

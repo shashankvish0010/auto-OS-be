@@ -149,14 +149,16 @@ export class WorkflowCompilationService {
 
           let executionResult: WorkflowNodeResult;
           const browserPermission = permissions.find((p: any) => p.tool.type === 'BROWSER');
+          const agentVerWithAgent = { ...agentVer, agent: step.agent };
+          const nodeInstructions = (step.conditionJson as any)?.instructions;
 
           // 3. Delegate to Execution Service
           if (browserPermission) {
-            executionResult = await ExecutionService.executeBrowserStep(state, agentVer as any, browserPermission, tools);
+            executionResult = await ExecutionService.executeBrowserStep(state, agentVerWithAgent as any, browserPermission, tools, nodeInstructions);
           } else if (tools.length > 0) {
-            executionResult = await ExecutionService.executeNativeStep(state, agentVer as any, tools);
+            executionResult = await ExecutionService.executeNativeStep(state, agentVerWithAgent as any, tools, nodeInstructions);
           } else {
-            executionResult = await ExecutionService.executeReasoningStep(state, agentVer as any);
+            executionResult = await ExecutionService.executeReasoningStep(state, agentVerWithAgent as any, nodeInstructions);
           }
 
           // 4. Finalize Execution

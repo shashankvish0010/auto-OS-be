@@ -167,7 +167,8 @@ ${combinedConstraints}
           stepOrder: index,
           conditionJson: {
             edges: relatedEdges,
-            originalId: node.id
+            originalId: node.id,
+            instructions: node.data.instructions
           } as any
         }
       });
