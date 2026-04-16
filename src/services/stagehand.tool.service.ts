@@ -102,6 +102,11 @@ export class StagehandToolService {
           actionFn: async () => {
             logger.info(`[BrowserTool:Navigate] → ${url}`);
             await getPage().goto(url, { waitUntil: 'domcontentloaded', timeoutMs: 30000 });
+            
+            // TIP 4: Settle Pause. Essential for heavy SPAs where networkidle triggers 
+            // too early before the JS has rendered the actual buttons/popups.
+            await new Promise(r => setTimeout(r, 2000));
+            
             try {
               await getPage().waitForLoadState('networkidle', 15000);
             } catch { }
@@ -127,11 +132,42 @@ export class StagehandToolService {
       description: "Perform a natural-language browser action (click, type, select, etc.). Input: plain English instruction. " +
         "For sensitive values (credentials, secrets), use %variable% placeholders — e.g. 'Type %username% in the email field and %password% in the password field'. " +
         "Available placeholders are pre-loaded; do NOT send raw credential values in the instruction.",
-      func: async (action: string) => {
+      func: async (input: string) => {
         return resilientAction({
           actionFn: async () => {
-            logger.info(`[BrowserTool:Act] ${action}`);
-            return await stagehand.act(action, { variables });
+            let actionText = input;
+            let selector: string | undefined;
+
+            // Attempt to parse input as JSON for Fast-Path (Selector) support
+            try {
+              const parsed = JSON.parse(input);
+              actionText = parsed.instruction || parsed.action || input;
+              selector = parsed.selector;
+            } catch {
+              // Not JSON, treat as plain text instruction
+            }
+
+            if (selector) {
+              logger.info(`[BrowserTool:Act] Fast-Path Execution via selector: ${selector}`);
+              // OFFICIAL V3: Use deepLocator for iframe/shadow-dom support
+              const locator = (getPage() as any).deepLocator(selector);
+              await (locator as any).scrollIntoViewIfNeeded();
+              
+              // Smart dispatch based on instruction keywords
+              const text = actionText.toLowerCase();
+              if (text.includes('type') || text.includes('fill') || text.includes('enter')) {
+                // Extract value if present in instruction, e.g. "type 'secret' in #box"
+                const valueMatch = actionText.match(/['"](.*?)['"]/);
+                const value = valueMatch ? valueMatch[1] : variables?.['value'] || '';
+                await locator.fill(value);
+              } else {
+                await locator.click();
+              }
+              return `Successfully performed action via selector ${selector}`;
+            }
+
+            logger.info(`[BrowserTool:Act] Autonomous Execution: ${actionText}`);
+            return await stagehand.act(actionText, { variables });
           },
           verifyFn: async () => {
             // Optionally, check for a success toast/banner or DOM change
@@ -259,24 +295,41 @@ Example: {"selector": ".generation-complete", "timeoutMs": 600000}`,
           try {
             const { selector, timeoutMs = 600000 } = JSON.parse(input);
             if (!selector) throw new Error('wait_for_element requires a selector.');
-            logger.info(`[BrowserTool:WaitForElement] Polling "${selector}" for up to ${timeoutMs}ms`);
-            const pollLocator = getPage().locator(selector);
-            const deadline = Date.now() + timeoutMs;
-            let interval = 500; // Start at 500ms, double each iteration, cap at 10s
-            while (Date.now() < deadline) {
-              if (await pollLocator.isVisible()) break;
-              await new Promise(r => setTimeout(r, interval));
-              interval = Math.min(interval * 2, 10000);
-            }
-            if (!(await pollLocator.isVisible())) {
-              throw new Error(`Element "${selector}" not visible after ${timeoutMs}ms`);
-            }
-            logger.info(`[BrowserTool:WaitForElement] "${selector}" appeared.`);
+            
+            logger.info(`[BrowserTool:Wait] Official v3 waitForSelector for "${selector}" (timeout: ${timeoutMs}ms)`);
+            
+            // OFFICIAL V3: Use page.waitForSelector which natively handles iframes/shadow-dom
+            // Uses 'timeout' (no Ms) per v3 documentation
+            await getPage().waitForSelector(selector, { 
+              state: 'visible', 
+              timeout: timeoutMs 
+            });
+            
+            logger.info(`[BrowserTool:Wait] "${selector}" appeared.`);
             return `Element "${selector}" is now visible.`;
           } catch (error: any) {
             logger.error(`[BrowserTool:WaitForElement] ${error.message}`);
             throw new Error(`Wait failed (element never appeared): ${error.message}`);
           }
+        });
+      },
+    });
+
+    // -------------------------------------------------------------------------
+    // scroll_to_bottom (TIP 10)
+    // -------------------------------------------------------------------------
+    const scrollToBottom = new DynamicTool({
+      name: "scroll_to_bottom",
+      description: "Scroll to the absolute bottom of the page. Essential for triggering infinite scroll loading.",
+      func: async () => {
+        return withLock(async () => {
+          logger.info(`[BrowserTool:Scroll] Scrolling to bottom...`);
+          await getPage().evaluate(() => {
+            window.scrollTo(0, document.body.scrollHeight);
+          });
+          // Wait a moment for dynamic content to trigger
+          await new Promise(r => setTimeout(r, 1500));
+          return "Scrolled to bottom of page.";
         });
       },
     });
@@ -330,7 +383,7 @@ Example: {"selector": ".generation-complete", "timeoutMs": 600000}`,
     });
 
     return {
-      tools: [navigate, act, extract, observe, uploadFile, waitForElement, screenshot, getPageUrl],
+      tools: [navigate, act, extract, observe, uploadFile, waitForElement, scrollToBottom, screenshot, getPageUrl],
     };
   }
 }

@@ -42,6 +42,20 @@ export class ExecutionService {
     const kernelProtocol = this.buildKernelProtocol();
     const memoryPrompt = this.buildMemoryPrompt(state.nodeOutputs);
 
+    // High Speed Browser Protocol (TIP 5/6/10)
+    const browserProtocol = `
+# HIGH-SPEED BROWSER PROTOCOL
+For sub-second performance, use the following "Hybrid" pattern:
+1.  **Map**: On a new page, call 'observe' once to find the CSS selectors of the elements you need.
+2.  **Fast-Act**: Use those hard selectors in the 'act' tool's "selector" field. This executes instantly via Playwright, bypassing expensive LLM reasoning.
+    - Example: act({ "instruction": "Click Login", "selector": "#login-btn" })
+    - Example: act({ "instruction": "Type 'jdoe' in user field", "selector": "input[name='q']" })
+3.  **Cross-Frame Navigation**: If an element is inside an iframe, use the "hop" syntax ( '>>' ).
+    - Example: "iframe#payment >> input#card-number"
+4.  **Scroll**: Use 'scroll_to_bottom' for pages with infinite loading (like Pinterest/Higgsfield).
+5.  **Wait**: Use 'wait_for_element' with a selector for async generative tasks (video/image generation).
+    `;
+
     // MOVE Global Prompt to the System Message as historical context only
     const contextPrompt = `
 # WORKFLOW CONTEXT (READ-ONLY)
@@ -49,7 +63,7 @@ The overall objective is: ${state.globalPrompt}
 Your node is one part of this workflow. Only use this for background info, not as your mission.
     `;
 
-    return `${agentVer.systemPrompt}${vaultStatusPrompt}\n${contextPrompt}\n${kernelProtocol}${memoryPrompt}`;
+    return `${agentVer.systemPrompt}${vaultStatusPrompt}\n${contextPrompt}\n${browserProtocol}\n${kernelProtocol}${memoryPrompt}`;
   }
 
   private static buildUserMessage(globalPrompt: string, agentInstructions?: string): string {
@@ -143,7 +157,7 @@ Your node is one part of this workflow. Only use this for background info, not a
           new SystemMessage(systemPrompt),
           new HumanMessage(userMessage)
         ]
-      });
+      }, { recursionLimit: 25 }); // Robust limit for complex browser tasks/retries
 
       const resultText = agentResult.messages[agentResult.messages.length - 1].content as string;
       const status = this.detectStatus(resultText);
