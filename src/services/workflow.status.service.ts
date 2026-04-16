@@ -1,7 +1,7 @@
-import { PrismaClient } from '@prisma/client';
+import { VaultService } from './vault.service';
 import { logger } from '../utils/logger';
 
-const prisma = new PrismaClient();
+const prisma = VaultService.getPrisma();
 
 export class WorkflowStatusService {
   /**

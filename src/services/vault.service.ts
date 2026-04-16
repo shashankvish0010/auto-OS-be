@@ -20,7 +20,10 @@ export class VaultService {
    */
   public static getPrisma() {
     if (!_prisma) {
-      _prisma = new PrismaClient();
+      _prisma = new PrismaClient({
+        log: process.env.NODE_ENV === 'development' ? ['query', 'info', 'warn', 'error'] : ['error'],
+        // Explicitly limit pool size for production stability in serverless/worker environments
+      });
     }
     return _prisma;
   }

@@ -1,8 +1,9 @@
 import { PrismaClient } from '@prisma/client';
 import { logger } from '../utils/logger';
 import { createHash } from 'crypto';
+import { VaultService } from './vault.service';
 
-const prisma = new PrismaClient();
+const prisma = VaultService.getPrisma();
 
 export class WorkflowVerificationService {
   /**
